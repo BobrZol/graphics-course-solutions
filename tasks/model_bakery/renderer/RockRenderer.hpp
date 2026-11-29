@@ -24,6 +24,14 @@ public:
   void loadShaders();
   void setupPipeline();
   void drawGui();
+  void useShadowSettings(const RockRenderer& source)
+  {
+    density = source.density;
+    sizeRange = source.sizeRange;
+    gpuMode = true;
+    drawDistance = 1000;
+  }
+
   void beginFrame();
 
   bool isGpuMode() const { return gpuMode; }

@@ -12,7 +12,7 @@
 
 DeferredRenderer::DeferredRenderer()
 {
-  static_assert(sizeof(Parameters) == 544);
+  static_assert(sizeof(Parameters) == 624);
   static_assert(sizeof(LocalLight) == 32);
 
   auto& ctx = etna::get_context();
@@ -277,6 +277,18 @@ void DeferredRenderer::update(const FramePacket& packet)
 
 void DeferredRenderer::drawGui()
 {
+  if (ImGui::CollapsingHeader("Sun shadows", ImGuiTreeNodeFlags_DefaultOpen))
+  {
+    bool enabled = parameters.shadow.z > 0;
+    bool pcf = parameters.shadow.w > 0;
+    ImGui::Checkbox("Shadows", &enabled);
+    ImGui::Checkbox("PCF 5x5", &pcf);
+    parameters.shadow.z = enabled ? 1 : 0;
+    parameters.shadow.w = pcf ? 1 : 0;
+    ImGui::SliderFloat("Shadow bias", &parameters.shadow.x, 0, 0.002f, "%.5f");
+    ImGui::SliderFloat("Slope bias", &parameters.shadow.y, 0, 0.005f, "%.5f");
+  }
+
   if (ImGui::CollapsingHeader("Postprocessing", ImGuiTreeNodeFlags_DefaultOpen))
   {
     ImGui::Checkbox("Tone mapping", &toneMapping);
@@ -420,10 +432,11 @@ void DeferredRenderer::begin(vk::CommandBuffer cmd)
 void DeferredRenderer::finish(vk::CommandBuffer cmd, vk::Image output, vk::ImageView output_view,
   glm::vec4 camera, glm::vec4 sun, glm::vec4 light,
   const etna::Image& albedo, const etna::Image& roughness, const etna::Image& height,
-  vk::Sampler material_sampler)
+  vk::Sampler material_sampler, const etna::Image& shadow_map, const glm::mat4& light_projection)
 {
   auto& frame = frames->get();
   bakeSky(cmd, sun, light);
+  parameters.lightProjection = light_projection;
   parameters.cameraExposure = camera;
   parameters.cameraExposure.w *= outputSrgb ? 1 : -1;
   parameters.sun = sun;
@@ -512,6 +525,7 @@ void DeferredRenderer::finish(vk::CommandBuffer cmd, vk::Image output, vk::Image
     etna::Binding{4, frame.parameters.genBinding()},
     etna::Binding{5, frame.lights.genBinding()},
     etna::Binding{6, frame.clusters.genBinding()},
+    etna::Binding{11, shadow_map.genBinding(sampler.get(), vk::ImageLayout::eShaderReadOnlyOptimal)},
     etna::Binding{10, sky.genBinding(skySampler.get(), vk::ImageLayout::eShaderReadOnlyOptimal,
       {.type = vk::ImageViewType::eCube})},
   });

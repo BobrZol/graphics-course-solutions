@@ -61,6 +61,12 @@ void generateMipmaps(vk::CommandBuffer cmd, const etna::Image& image)
 WorldRenderer::WorldRenderer()
 {
   auto& ctx = etna::get_context();
+  shadowMap = ctx.createImage({
+    .extent = {4096, 4096, 1},
+    .name = "sun_shadow",
+    .format = vk::Format::eD32Sfloat,
+    .imageUsage = vk::ImageUsageFlagBits::eDepthStencilAttachment | vk::ImageUsageFlagBits::eSampled,
+  });
   heightmap = ctx.createImage(etna::Image::CreateInfo{
     .extent = {1024, 1024, 1},
     .name = "terrain_heightmap",
@@ -168,6 +174,7 @@ void WorldRenderer::loadShaders()
 void WorldRenderer::setupPipelines(vk::Format swapchain_format)
 {
   rocks.setupPipeline();
+  shadowRocks.setupPipeline();
   deferred.setupPipelines(swapchain_format);
   auto& manager = etna::get_context().getPipelineManager();
   depthPipeline = manager.createGraphicsPipeline("terrain_depth", {
@@ -278,6 +285,7 @@ void WorldRenderer::renderWorld(
 
   deferred.begin(cmd);
   rocks.upload(cmd, heightmap, heightSampler.get());
+  shadowRocks.upload(cmd, heightmap, heightSampler.get());
 
   const auto shader = etna::get_shader_program("terrain");
   auto set = etna::create_descriptor_set(shader.getDescriptorLayoutId(0), cmd, {
@@ -290,16 +298,26 @@ void WorldRenderer::renderWorld(
       {.type = vk::ImageViewType::e2DArray})},
   });
 
-  const float elevation = glm::radians(sunElevation);
-  const float azimuth = glm::radians(sunAzimuth);
-  params.sun = glm::vec4(
-    std::cos(elevation) * std::cos(azimuth), std::sin(elevation),
-    std::cos(elevation) * std::sin(azimuth), params.sun.w);
-
   auto depthSet = etna::create_descriptor_set(
     etna::get_shader_program("terrain_depth").getDescriptorLayoutId(0), cmd, {
       etna::Binding{0, heightmap.genBinding(heightSampler.get(), vk::ImageLayout::eShaderReadOnlyOptimal)},
     });
+
+  {
+    etna::RenderTargetState target(cmd, {{0, 0}, {4096, 4096}}, {},
+      {.image = shadowMap.get(), .view = shadowMap.getView({})});
+    auto shadowParams = params;
+    shadowParams.projView = lightProjection;
+
+    cmd.bindPipeline(vk::PipelineBindPoint::eGraphics, depthPipeline.getVkPipeline());
+    cmd.bindDescriptorSets(vk::PipelineBindPoint::eGraphics, depthPipeline.getVkPipelineLayout(),
+      0, {depthSet.getVkSet()}, {});
+    cmd.bindIndexBuffer(indices.get(), 0, vk::IndexType::eUint32);
+    cmd.pushConstants<PushConstants>(depthPipeline.getVkPipelineLayout(),
+      vk::ShaderStageFlagBits::eVertex, 0, {shadowParams});
+    cmd.drawIndexed(256 * 256 * 6, 1, 0, 0, 0);
+    shadowRocks.render(cmd, std::as_bytes(std::span{&shadowParams, size_t{1}}), true, deferred.isCompact());
+  }
 
   deferred.timestamp(cmd, 1);
 
@@ -334,13 +352,14 @@ void WorldRenderer::renderWorld(
   }
 
   deferred.finish(cmd, target_image, target_image_view, params.cameraExposure, params.sun, params.light,
-    albedoMaps, roughnessMaps, detailMaps, materialSampler.get());
+    albedoMaps, roughnessMaps, detailMaps, materialSampler.get(), shadowMap, lightProjection);
 }
 
 void WorldRenderer::prepareFrame()
 {
   deferred.beginFrame();
   rocks.beginFrame();
+  shadowRocks.beginFrame();
   if (heightmapDirty)
     heightValues.clear();
 
@@ -409,6 +428,23 @@ void WorldRenderer::prepareFrame()
     std::memcpy(heightValues.data(), mapped, heightValues.size() * sizeof(float));
     device.unmapMemory(memory.get());
   }
+
+  const float elevation = glm::radians(sunElevation);
+  const float azimuth = glm::radians(sunAzimuth);
+  params.sun = glm::vec4(std::cos(elevation) * std::cos(azimuth), std::sin(elevation),
+    std::cos(elevation) * std::sin(azimuth), params.sun.w);
+
+  const glm::vec3 center{0, params.terrainSettings.y * 0.5f, 0};
+  const float radius = glm::length(glm::vec3(params.terrainSettings.x * 0.5f,
+    params.terrainSettings.y * 0.5f, params.terrainSettings.x * 0.5f)) + 30;
+  const glm::vec3 sunDirection{params.sun};
+  const glm::vec3 up = std::abs(sunDirection.y) > 0.99f ? glm::vec3{0, 0, 1} : glm::vec3{0, 1, 0};
+  auto projection = glm::orthoRH_ZO(-radius, radius, -radius, radius, 1.0f, radius * 4);
+  projection[1][1] *= -1;
+  lightProjection = projection * glm::lookAtRH(center + sunDirection * radius * 2.0f, center, up);
+
+  shadowRocks.useShadowSettings(rocks);
+  shadowRocks.update({}, glm::vec2(params.terrainSettings), center, lightProjection);
 
   rocks.update(heightValues, glm::vec2(params.terrainSettings),
     glm::vec3(params.cameraExposure), params.projView);

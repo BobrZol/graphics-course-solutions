@@ -10,6 +10,8 @@ layout(set = 0, binding = 4, std140) uniform DeferredParams
   ivec4 options;
   vec4 decal;
   mat4 decalInverse[4];
+  mat4 lightProjection;
+  vec4 shadow;
 } scene;
 
 vec3 reconstructPosition(ivec2 pixel, float depth)

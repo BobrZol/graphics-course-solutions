@@ -18,7 +18,39 @@ layout(set = 0, binding = 6, std430) readonly buffer ClusterLights
 
 layout(set = 0, binding = 10) uniform samplerCube skyMap;
 
+layout(set = 0, binding = 11) uniform sampler2D shadowMap;
+
 layout(location = 0) out vec4 outColor;
+
+float sunlightVisibility(vec3 position, vec3 normal)
+{
+  if (scene.shadow.z == 0.0)
+    return 1.0;
+
+  vec4 projected = scene.lightProjection * vec4(position, 1);
+  vec3 p = projected.xyz / projected.w;
+  vec2 uv = p.xy * 0.5 + 0.5;
+
+  if (p.z <= 0.0 || p.z >= 1.0 || any(lessThan(uv, vec2(0))) || any(greaterThan(uv, vec2(1))))
+    return 1.0;
+
+  float bias = scene.shadow.x + scene.shadow.y *
+    (1.0 - max(dot(normal, normalize(scene.sun.xyz)), 0.0));
+  vec2 texel = 1.0 / vec2(textureSize(shadowMap, 0));
+  int radius = scene.shadow.w > 0.0 ? 2 : 0;
+  float visible = 0.0;
+
+  for (int y = -radius; y <= radius; ++y)
+    for (int x = -radius; x <= radius; ++x)
+    {
+      vec2 sampleUV = uv + vec2(x, y) * texel;
+      bool outside = any(lessThan(sampleUV, vec2(0))) || any(greaterThan(sampleUV, vec2(1)));
+      visible += outside || p.z - bias <= textureLod(shadowMap, sampleUV, 0).r ? 1.0 : 0.0;
+    }
+
+  return visible / float((radius * 2 + 1) * (radius * 2 + 1));
+}
+
 
 void main()
 {
@@ -42,7 +74,7 @@ void main()
   float metallic = material.g;
 
   vec3 color = evaluateBRDF(albedo, roughness, metallic, n, v, normalize(scene.sun.xyz)) *
-    scene.light.rgb * scene.sun.w;
+    scene.light.rgb * scene.sun.w * sunlightVisibility(position, n);
   color += albedo * (1.0 - metallic) * material.b * scene.light.w *
     mix(vec3(0.35, 0.4, 0.5), vec3(0.8, 0.9, 1.0), n.y * 0.5 + 0.5);
 

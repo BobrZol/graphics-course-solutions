@@ -33,6 +33,9 @@ private:
   void generateHeightmap(vk::CommandBuffer cmd_buf);
 
   RockRenderer rocks;
+  RockRenderer shadowRocks;
+  etna::Image shadowMap;
+  glm::mat4 lightProjection{1};
   DeferredRenderer deferred;
   std::vector<float> heightValues;
 

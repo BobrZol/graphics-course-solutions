@@ -31,7 +31,7 @@ public:
   void finish(vk::CommandBuffer cmd, vk::Image output, vk::ImageView output_view,
     glm::vec4 camera, glm::vec4 sun, glm::vec4 light,
     const etna::Image& albedo, const etna::Image& roughness, const etna::Image& height,
-    vk::Sampler material_sampler);
+    vk::Sampler material_sampler, const etna::Image& shadow_map, const glm::mat4& light_projection);
 
   bool isCompact() const { return compact; }
   bool isBenchmarkDone() const { return benchmarkDone; }
@@ -85,6 +85,8 @@ private:
     glm::ivec4 options{};
     glm::vec4 decal{0.8f, 1, 1, 1};
     std::array<glm::mat4, 4> decalInverse;
+    glm::mat4 lightProjection{1};
+    glm::vec4 shadow{0.00015f, 0.001f, 1, 1};
   } parameters;
 
   struct LocalLight
