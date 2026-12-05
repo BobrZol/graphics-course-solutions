@@ -1,0 +1,118 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+
+#include "blade.glsl"
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, std430) writeonly buffer VisibleBlades
+{
+  Blade blades[];
+};
+
+layout(binding = 1, std430) buffer DrawCommand
+{
+  uint indexCount;
+  uint instanceCount;
+  uint firstIndex;
+  int vertexOffset;
+  uint firstInstance;
+} draw;
+
+layout(binding = 2) uniform sampler2D heightmap;
+layout(binding = 3) uniform sampler2D placementMask;
+
+uint hash(uint value)
+{
+  value = (value ^ (value >> 16)) * 2246822519u;
+  value = (value ^ (value >> 13)) * 3266489917u;
+  return value ^ (value >> 16);
+}
+
+float random(uint seed, uint channel)
+{
+  return float(hash(seed ^ (channel * 1597334677u)) >> 8) / 16777216.0;
+}
+
+float texelHeight(vec2 p)
+{
+  p *= 1023.0 / 256.0;
+  ivec2 cell = ivec2(floor(p));
+  vec2 f = fract(p);
+  int x = min(cell.x + 1, 1023);
+  int z = min(cell.y + 1, 1023);
+
+  return mix(
+    mix(texelFetch(heightmap, cell, 0).r, texelFetch(heightmap, ivec2(x, cell.y), 0).r, f.x),
+    mix(texelFetch(heightmap, ivec2(cell.x, z), 0).r, texelFetch(heightmap, ivec2(x, z), 0).r, f.x), f.y);
+}
+
+float sampleHeight(vec2 grid, out vec2 slope)
+{
+  vec2 cell = min(floor(grid), vec2(255));
+  vec2 f = grid - cell;
+  float b = texelHeight(cell + vec2(1, 0));
+  float c = texelHeight(cell + vec2(0, 1));
+
+  if (f.x + f.y <= 1.0)
+  {
+    float a = texelHeight(cell);
+    slope = vec2(b - a, c - a);
+    return a * (1.0 - f.x - f.y) + b * f.x + c * f.y;
+  }
+
+  float d = texelHeight(cell + vec2(1));
+  slope = vec2(d - c, d - b);
+  return d * (f.x + f.y - 1.0) + b * (1.0 - f.y) + c * (1.0 - f.x);
+}
+
+
+void main()
+{
+  ivec2 local = ivec2(gl_GlobalInvocationID.xy);
+  if (any(greaterThanEqual(local, grass.cells.zw)))
+    return;
+
+  ivec2 cell = grass.cells.xy + local;
+  uint seed = hash(uint(cell.y) * 512u + uint(cell.x));
+  vec2 uv = (vec2(cell) + vec2(random(seed, 1), random(seed, 2))) / 512.0;
+  vec2 xz = (uv - 0.5) * grass.terrain.x;
+
+  if (distance(xz, grass.cameraRadius.xz) > grass.cameraRadius.w)
+    return;
+
+  vec2 slope;
+  float elevation = sampleHeight(uv * 256.0, slope);
+  vec3 root = vec3(xz.x, elevation * grass.terrain.y, xz.y);
+  float distanceToEye = distance(root, grass.cameraRadius.xyz);
+  float fade = 1.0 - smoothstep(grass.cameraRadius.w * 0.55, grass.cameraRadius.w, distanceToEye);
+  float biome = smoothstep(0.035, 0.11, elevation) * (1.0 - smoothstep(0.24, 0.38, elevation));
+  float mask = textureLod(placementMask, uv * grass.terrain.z, 0).r;
+  float probability = biome * mask * grass.terrain.w;
+  float threshold = random(seed, 3);
+  float growth = smoothstep(threshold, threshold + 0.04, probability * fade);
+
+  if (growth <= 0.0)
+    return;
+
+  float height = (0.65 + random(seed, 4) * 0.7) * grass.wind.w * growth;
+  vec4 center = grass.viewProjection * vec4(root + vec3(0, height * 0.5, 0), 1);
+  mat4 rows = transpose(grass.viewProjection);
+  float radius = height * 2.5 + 0.1;
+
+  for (int axis = 0; axis < 3; ++axis)
+  {
+    vec4 lower = axis == 2 ? rows[2] : rows[3] + rows[axis];
+    vec4 upper = rows[3] - rows[axis];
+    float nearDistance = axis == 2 ? center.z : center.w + center[axis];
+
+    if (nearDistance < -radius * length(lower.xyz) ||
+        center.w - center[axis] < -radius * length(upper.xyz))
+      return;
+  }
+
+  uint slot = atomicAdd(draw.instanceCount, 1);
+  blades[slot].rootHeight = vec4(root, height);
+  blades[slot].shape = vec4(0.045 + 0.035 * random(seed, 5), 6.283185 * random(seed, 6),
+    random(seed, 7), 6.283185 * random(seed, 8));
+}
